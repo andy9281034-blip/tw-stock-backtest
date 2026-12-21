@@ -7,6 +7,10 @@ jobs:
   fetch:
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -16,6 +20,21 @@ jobs:
       - run: python fetch.py
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          SHARD: ${{ matrix.shard }}
+          NSHARDS: 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: data-${{ matrix.shard }}
+          path: data
+  commit:
+    needs: fetch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: data
+          merge-multiple: true
       - run: |
           git config user.name "github-actions"
           git config user.email "actions@users.noreply.github.com"
