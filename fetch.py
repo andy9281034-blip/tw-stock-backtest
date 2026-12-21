@@ -37,11 +37,14 @@ def month_end(df, cols):
     df["ym"] = df["date"].dt.to_period("M").astype(str)
     return df.sort_values("date").groupby("ym").tail(1)[["ym"] + cols]
 
+SHARD = int(os.environ.get("SHARD", "0")); NSHARDS = int(os.environ.get("NSHARDS", "1"))
+ALL = [(cat, code) for cat, codes in STOCKS.items() for code in codes.split()]
+MINE = ALL[SHARD::NSHARDS]
 out = {d: [] for d in DATASETS}
 cats = []
-pause = 1 if TOKEN else 12.5      # ~300 requests/hour without a token
-for cat, codes in STOCKS.items():
-    for code in codes.split():
+pause = 1 if TOKEN else 12.5      # ~300 requests/hour per runner without a token
+for cat, code in MINE:
+    if True:
         cats.append({"code": code, "category": cat})
         for d in DATASETS:
             df = get(d, code)
@@ -60,6 +63,6 @@ names = {"TaiwanStockPER": "per_month", "TaiwanStockPrice": "price_month",
          "TaiwanStockDividend": "dividends"}
 for d, frames in out.items():
     if frames:
-        pd.concat(frames).to_csv(f"data/{names[d]}.csv", index=False, encoding="utf-8")
-pd.DataFrame(cats).to_csv("data/stocks.csv", index=False, encoding="utf-8")
+        pd.concat(frames).to_csv(f"data/{names[d]}_{SHARD}.csv", index=False, encoding="utf-8")
+pd.DataFrame(cats).to_csv(f"data/stocks_{SHARD}.csv", index=False, encoding="utf-8")
 print("done")
