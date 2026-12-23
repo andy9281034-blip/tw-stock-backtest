@@ -1,0 +1,96 @@
+# 補抓資產負債表與現金流量表。加入此檔後會自動執行一次，之後可在 Actions 頁手動執行。
+name: fetch-balance-cash
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/fetch_balance_cash.yml"
+permissions:
+  contents: write
+concurrency: fetch-balance-cash
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests pandas
+      - name: Fetch
+        shell: python
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          import glob, os, time, requests, pandas as pd
+          URL = "https://api.finmindtrade.com/api/v4/data"
+          SETS = {"TaiwanStockBalanceSheet": "balance_quarter",
+                  "TaiwanStockCashFlowsStatement": "cashflow_quarter"}
+          token = os.environ.get("FINMIND_TOKEN", "")
+          shard = int(os.environ["SHARD"])
+          codes = sorted(set(pd.concat([pd.read_csv(f, dtype=str) for f in glob.glob("data/stocks_*.csv")]).code))[shard::4]
+          headers = {"Authorization": "Bearer " + token} if token else {}
+
+          def get(dataset, code):
+              for attempt in range(8):
+                  wait = 30
+                  try:
+                      r = requests.get(URL, headers=headers, timeout=60,
+                                       params={"dataset": dataset, "data_id": code, "start_date": "2012-01-01"})
+                      j = r.json()
+                      if r.status_code == 200 and j.get("status") == 200:
+                          return pd.DataFrame(j.get("data", []))
+                      print("retry", dataset, code, r.status_code, str(j.get("msg"))[:80], flush=True)
+                      if r.status_code in (402, 429):
+                          wait = 600   # hourly quota reached
+                  except Exception as e:
+                      print("error", dataset, code, type(e).__name__, flush=True)
+                  time.sleep(wait)
+              return pd.DataFrame()
+
+          os.makedirs("out", exist_ok=True)
+          missing = []
+          for dataset, name in SETS.items():
+              frames = []
+              for code in codes:
+                  df = get(dataset, code)
+                  if df.empty:
+                      missing.append((dataset, code))
+                  else:
+                      df = df[~df["type"].str.endswith("_per")].copy()   # drop percentage rows
+                      df["code"] = code
+                      frames.append(df)
+                  print(dataset, code, len(df), flush=True)
+                  time.sleep(1 if token else 12.5)
+              if not frames:
+                  raise SystemExit("no data for " + dataset)
+              pd.concat(frames).to_csv(f"out/{name}_{shard}.csv.gz", index=False, encoding="utf-8")
+          print("missing:", missing or "none")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: balance-cash-${{ matrix.shard }}
+          path: out
+  commit:
+    needs: fetch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: balance-cash-*
+          path: data
+          merge-multiple: true
+      - run: |
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          git add data
+          git diff --cached --quiet && echo "no changes" && exit 0
+          git commit -m "Add balance sheet and cash flow data"
+          git pull --rebase
+          git push
